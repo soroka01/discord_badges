@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+
+# Personal data and settings (created by the script)
+*.json
+*.jsonl
+*.tmp
+.lock
+
+# Built or temporary
+stub.exe
+play/
