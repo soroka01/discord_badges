@@ -8,7 +8,7 @@
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![C#](https://img.shields.io/badge/stand--in-C%23%20WinForms-512BD4?logo=dotnet&logoColor=white)
 ![Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
-![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)
 
 ## 📌 Overview
 
@@ -149,7 +149,7 @@ This project is not affiliated with Discord. Game names belong to their owners.
 
 ## 📄 License
 
-[MIT](LICENSE)
+[GNU GPL v3.0](LICENSE)
 
 ## 💬 Support
 
