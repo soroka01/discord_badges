@@ -1,59 +1,73 @@
-"""The menu and the start-up of the script."""
+"""The menu: every action of the script starts here."""
 from __future__ import annotations
 
 import logging
 import msvcrt
+import random
 import shutil
+from collections.abc import Callable
+from typing import NamedTuple
 
-from .catalog import Catalog
-from .console import Console, ConsoleHandler, plural, seconds_text
-from .discord import discord_running
+from .catalog import Catalog, Game
+from .console import Console, ConsoleHandler
+from .discord import find_discord_log
+from .files import CONFIG_PATH, LOCK_PATH, PLAY_DIR
+from .journal import History, Journal
 from .player import Player
-from .standin import PLAY_DIR
-from .storage import (BASE, CONFIG_PATH, SETTINGS, STATE_PATH, Journal, append_history, load_config, read_history,
-                      save_json)
+from .settings import OPTIONS, Option, Settings
+from .text import plural, seconds_text
 
 log = logging.getLogger(__name__)
 
-LOCK_PATH = BASE / '.lock'
 EXIT_WORDS = {'0', 'q', 'exit', 'quit', 'в', 'выход'}
+MAX_FOUND = 10
+
+
+class MenuItem(NamedTuple):
+    name: str
+    hint: str
+    action: Callable[[], None]
 
 
 class App:
     def __init__(self, ui: Console) -> None:
         self.ui = ui
-        self.config = load_config()
+        self.settings = Settings.load()
+        self.journal = Journal()
+        self.history = History()
         self.catalog = Catalog(ui)
-        self.player = Player(ui, self.catalog)
+        self.player = Player(ui, self.catalog, self.journal, self.history)
         self.menu = {
-            '1': ('Играть до цели', 'новые игры по очереди, пока не наберётся нужное число',
-                  lambda: self.player.play_new(self.config)),
-            '2': ('Проверка на одной игре', 'запустить одну игру и посмотреть статус в Discord',
-                  lambda: self.player.play_new(self.config, limit=1)),
-            '3': ('Настройки', 'число игр, время на игру, паузы', self.edit_settings),
-            '4': ('Обновить список игр', 'заново скачать список Discord', lambda: self.catalog.games(refresh=True)),
-            '5': ('Сбросить журнал', 'забыть, какие игры уже сыграны', self.reset_journal),
-            '6': ('Игра на заданное время', 'выбрать игру по названию: для заданий Quests и часов в играх',
-                  lambda: self.player.play_chosen(self.config)),
-            '7': ('Записать счётчик значка', 'число из профиля: видно, сколько сыгранных игр засчитал сервер',
-                  self.record_counter),
+            '1': MenuItem('Играть до цели', 'новые игры по очереди, пока не наберётся нужное число',
+                          lambda: self.player.play_new(self.settings)),
+            '2': MenuItem('Проверка на одной игре', 'запустить одну игру и посмотреть статус в Discord',
+                          lambda: self.player.play_new(self.settings, limit=1)),
+            '3': MenuItem('Настройки', 'число игр, время на игру, паузы', self.edit_settings),
+            '4': MenuItem('Обновить список игр', 'заново скачать список Discord', self.catalog.refresh),
+            '5': MenuItem('Сбросить журнал', 'забыть, какие игры уже сыграны', self.reset_journal),
+            '6': MenuItem('Игра на заданное время', 'выбрать игру по названию: для заданий Quests и часов в играх',
+                          self.play_chosen),
+            '7': MenuItem('Записать счётчик значка', 'число из профиля: видно, сколько сыгранных игр засчитал сервер',
+                          self.record_counter),
         }
 
     def run(self) -> None:
+        if not CONFIG_PATH.exists():
+            self.settings.save()
         self._attempt(self.catalog.games)
         while True:
-            self.config = load_config()
+            self.settings = Settings.load()  # the file may have been edited by hand
             self.show_menu()
             choice = self.ui.ask('Выберите действие').lower()
             if choice in EXIT_WORDS:
                 return
             if choice in self.menu:
-                self._attempt(self.menu[choice][2])
+                self._attempt(self.menu[choice].action)
             else:
                 self.ui.line('Нет такого пункта. Введите число из меню.', 'warn')
 
-    def _attempt(self, action) -> None:
-        """Run a menu action; an error or Ctrl+C returns to the menu."""
+    def _attempt(self, action: Callable[[], object]) -> None:
+        """Run a menu action; an error or Ctrl+C returns to the menu, the end of input closes the script."""
         try:
             action()
         except KeyboardInterrupt:
@@ -65,113 +79,126 @@ class App:
             self.ui.idle()
             log.error('%s: %s', type(exc).__name__, exc)
 
+    # ----- screens ----------------------------------------------------------------------------
+
     def show_menu(self) -> None:
-        ui, config = self.ui, self.config
-        played, goal = len(Journal().played), config['games_to_play']
-        available = self.catalog.loaded(config['only_games'])
-        running = discord_running()
+        ui, settings = self.ui, self.settings
+        played, goal = len(self.journal.played), settings.games_to_play
+        size = self.catalog.loaded()
         ui.title('Discord: значок «Разные игры»')
         if goal:
             ui.field('Сыграно', f'{played} из {goal}', 'ok' if played >= goal else None)
         else:
-            ui.field('Сыграно', f'{played} из всех ({available})' if available else played)
-        ui.field('На игру', f'{seconds_text(config["seconds_per_game"])}, '
-                            f'пауза {seconds_text(config["pause_seconds"])}')
-        size = self.catalog.loaded()
+            ui.field('Сыграно', f'{played} из всех ({self.catalog.loaded(settings.only_games)})' if size else played)
+        ui.field('На игру', f'{seconds_text(settings.seconds_per_game)}, пауза {seconds_text(settings.pause_seconds)}')
         ui.field('Список', f'{size} игр' if size else 'не загружен', None if size else 'warn')
-        ui.field('Discord', {True: 'запущен', False: 'не запущен', None: 'не определён'}[running],
-                 'warn' if running is False else None)
+        running = find_discord_log() is not None
+        ui.field('Discord', 'запущен' if running else 'не запущен', None if running else 'warn')
         ui.line()
-        for key, (name, hint, _) in self.menu.items():
-            ui.line(f'  {ui.paint(key, "key")}  {name:<26}{ui.paint(hint, "dim")}')
-        ui.line(f'  {ui.paint("0", "key")}  Выход')
+        for key, item in self.menu.items():
+            ui.item(key, f'{item.name:<26}', item.hint)
+        ui.item('0', 'Выход')
 
     def edit_settings(self) -> None:
-        ui, config = self.ui, self.config
+        ui = self.ui
         while True:
             ui.title('Настройки')
-            for number, setting in enumerate(SETTINGS, 1):
-                value = config[setting.key]
-                if setting.is_flag:
-                    value = 'да' if value else 'нет'
-                elif setting.key == 'games_to_play' and not value:
-                    value = 'все'
-                ui.line(f'  {ui.paint(str(number), "key")}  {setting.label:<16}{value!s:<7}'
-                        f'{ui.paint(setting.hint, "dim")}')
-            ui.line(f'  {ui.paint("0", "key")}  Назад')
+            for number, option in enumerate(OPTIONS, 1):
+                ui.item(number, f'{option.label:<16}{option.text(self.settings):<7}', option.hint)
+            ui.item('0', 'Назад')
             answer = ui.ask('Что изменить')
             if not answer or answer.lower() in EXIT_WORDS:
                 return
-            if not answer.isdecimal() or not 1 <= int(answer) <= len(SETTINGS):
+            if not answer.isdecimal() or not 1 <= int(answer) <= len(OPTIONS):
                 ui.line('Нет такого пункта. Введите число из списка.', 'warn')
                 continue
-            setting = SETTINGS[int(answer) - 1]
-            if setting.is_flag:
-                config[setting.key] = not config[setting.key]
-            else:
-                value = ui.ask_int(f'{setting.label} ({setting.low}–{setting.high})', config[setting.key])
-                if not setting.low <= value <= setting.high:
-                    ui.line(f'Нужно целое число от {setting.low} до {setting.high}.', 'warn')
-                    continue
-                config[setting.key] = value
-            save_json(CONFIG_PATH, config)
+            self._change(OPTIONS[int(answer) - 1])
+
+    def _change(self, option: Option) -> None:
+        value = option.get(self.settings)
+        if option.limits is None:
+            value = not value
+        else:
+            low, high = option.limits
+            value = self.ui.ask_int(f'{option.label} ({low}–{high})', value)
+            if not low <= value <= high:
+                self.ui.line(f'Нужно целое число от {low} до {high}.', 'warn')
+                return
+        option.set(self.settings, value)
+        self.settings.save()
+
+    # ----- actions ----------------------------------------------------------------------------
+
+    def play_chosen(self) -> None:
+        """One chosen game for a chosen time: for Quests that ask to play a game and for Game Time."""
+        if not self.player.ready():
+            return
+        game = self._choose_game()
+        if game is None:
+            return
+        minutes = self.ui.ask_int('Сколько минут играть', 15)
+        if minutes:
+            self.player.play_one(game, minutes * 60, self.settings.hidden_window)
+
+    def _choose_game(self) -> Game | None:
+        ui = self.ui
+        query = ui.ask('Название игры или его часть (Enter — случайная новая)')
+        if not query:
+            new = self.catalog.untried(self.journal, self.settings.only_games)
+            if not new:
+                ui.line('Новых игр в списке не осталось.', 'warn')
+                return None
+            return random.choice(new)
+        found = self.catalog.find(query)[:MAX_FOUND]
+        if not found:
+            ui.line('Такой игры нет в списке Discord.', 'warn')
+            return None
+        for number, game in enumerate(found, 1):
+            ui.item(number, game.name)
+        number = 1 if len(found) == 1 else ui.ask_int('Номер игры', 1)
+        if not 1 <= number <= len(found):
+            ui.line('Нет такого номера.', 'warn')
+            return None
+        return found[number - 1]
 
     def reset_journal(self) -> None:
-        count = len(Journal().played)
+        count = len(self.journal.played)
         if not count:
             self.ui.line('Журнал пуст.')
-        elif self.ui.confirm(f'Забыть {count} {plural(count, "сыгранную игру", "сыгранные игры", "сыгранных игр")}'):
-            STATE_PATH.unlink(missing_ok=True)
+        elif self.ui.confirm(f'Забыть {plural(count, "сыгранную игру", "сыгранные игры", "сыгранных игр")}'):
+            self.journal.reset()
             self.ui.line('Журнал очищен.', 'ok')
 
     def record_counter(self) -> None:
-        """Store the profile counter next to what the script has played since the previous reading."""
+        """Compare the profile counter with what the script has played since the previous reading."""
         value = self.ui.ask_int('Сколько игр сейчас показывает значок в профиле (0 — отмена)', 0)
         if not value:
             return
-        history = read_history()
-        append_history({'type': 'counter', 'value': value})
-        previous = next((r for r in reversed(history) if r.get('type') == 'counter'), None)
-        if previous is None:
+        growth = self.history.add_counter(value)
+        if growth is None:
             self.ui.line('Показание записано, следующее покажет прирост.', 'ok')
-            return
-        games = [game for r in history if r.get('type') == 'batch' and r['ts'] > previous['ts']
-                 for game in r['games'] if game['alive']]
-        seen = sum(1 for game in games if game['seen'] is not False)
-        self.ui.line(f'С прошлого показания ({previous["at"]}): значок {value - previous["value"]:+d}, '
-                     f'скрипт сыграл {len(games)}, по логу Discord увидел {seen}.', 'ok')
-
-
-def acquire_lock():
-    """Two copies would play the same games; returns None if another one is running."""
-    handle = open(LOCK_PATH, 'a+')
-    try:
-        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-    except OSError:
-        handle.close()
-        return None
-    return handle
+        else:
+            self.ui.line(f'С прошлого показания ({growth.since}): значок {growth.counter:+d}, '
+                         f'скрипт сыграл {growth.played}, по логу Discord увидел {growth.seen}.', 'ok')
 
 
 def main() -> int:
     ui = Console()
     logging.basicConfig(level=logging.INFO, handlers=[ConsoleHandler(ui)])
     ui.set_title('Discord: разные игры')
-    lock = acquire_lock()
-    if lock is None:
-        ui.line('Скрипт уже запущен в другом окне.', 'warn')
-        return 1
-    shutil.rmtree(PLAY_DIR, ignore_errors=True)
-    PLAY_DIR.mkdir(exist_ok=True)
-    try:
-        app = App(ui)
-        if not CONFIG_PATH.exists():
-            save_json(CONFIG_PATH, app.config)
-        app.run()
-    except (KeyboardInterrupt, EOFError):
-        ui.line()
-    finally:
-        ui.idle()
+    with open(LOCK_PATH, 'a+') as lock:  # two copies would play the same games
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            ui.line('Скрипт уже запущен в другом окне.', 'warn')
+            return 1
         shutil.rmtree(PLAY_DIR, ignore_errors=True)
-        lock.close()
+        PLAY_DIR.mkdir(exist_ok=True)
+        try:
+            App(ui).run()
+        except (KeyboardInterrupt, EOFError):
+            ui.line()
+        finally:
+            ui.idle()
+            shutil.rmtree(PLAY_DIR, ignore_errors=True)
     return 0

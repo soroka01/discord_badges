@@ -23,7 +23,7 @@ Discord counts how many different games it has seen running on your PC and shows
 ## ✨ Features
 
 - **No repeats:** every counted game goes to a journal, and a restart continues with the ones that are left.
-- **Checked against Discord's own log:** when a file name belongs to several games, the game is counted only if Discord named exactly that one. Games it takes for another are remembered and not tried again.
+- **Checked against Discord's own log:** a game Discord did not notice is not counted and stays in the queue. When a file name belongs to several games, the game is counted only if Discord named exactly that one; games it takes for another are remembered and not tried again.
 - **Out of the way:** the stand-in window sits outside the screen, takes no focus and has no taskbar button.
 - **Cleans up:** the copy is deleted after each game. If the script is killed, the stand-in closes itself within about a second.
 - **One chosen game for a set time:** pick a game by name and the number of minutes, for example for Discord Quests.
@@ -88,7 +88,7 @@ Settings are changed in menu item `3` and stored in `config.json`. A missing or 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `games_to_play` | `100` | 0–100000 | How many different games to play in total; `0` means the whole list |
-| `seconds_per_game` | `60` | 5–14400 | How long each game stays running |
+| `seconds_per_game` | `60` | 5–14400 | How long each game stays running; up to 8 seconds more if Discord has not noticed it yet |
 | `pause_seconds` | `10` | 0–600 | Pause between games |
 | `hidden_window` | `true` | | Keep the window outside the screen |
 | `only_games` | `true` | | Skip entries that have no genre in the Discord list |
@@ -100,7 +100,7 @@ In the author's runs, sessions of 5 seconds with a 2-second pause were counted t
 | File | Contents |
 | --- | --- |
 | `config.json` | Settings |
-| `state.json` | Journal: counted games and those taken for another game |
+| `journal.jsonl` | Journal: counted games and those taken for another game |
 | `history.jsonl` | Every session and every recorded counter value |
 | `catalog.json` | List of games, refreshed once a week |
 | `stub.exe` | The compiled stand-in |
@@ -115,12 +115,16 @@ discord_games.py     entry point
 start.bat, stop.bat  start and stop
 badge/
   app.py             menu, settings screen, single-instance lock
-  player.py          playing: queue, timing, counting the result
+  player.py          queue of games: goal, pauses, stopping
+  session.py         one game: start, wait, decide whether it counts
   catalog.py         list of games and the choice of a file name
   standin.py         stub.exe source, start and clean-up
   discord.py         Discord process and its log
-  storage.py         settings, journal, history
+  journal.py         journal of played games, history, counter readings
+  settings.py        settings, their limits and labels
+  files.py           paths of all files, JSON reading and writing
   console.py         colours, status line, prompts
+  text.py            durations and plurals
 ```
 
 ## 🛠️ Troubleshooting
@@ -142,7 +146,7 @@ badge/
 
 - Discord decides what to count, and its rules may change. In the author's runs about 10,300 games were played and the badge showed 9,757.
 - Several dozen games cannot be told apart from others by file name, so they cannot be counted this way.
-- The log is read only for the regular Discord app. With PTB or Canary, games with a shared file name are not counted.
+- With Discord PTB and Canary the script reads the log of that client; this has not been tested.
 - Windows only.
 
 This project is not affiliated with Discord. Game names belong to their owners.

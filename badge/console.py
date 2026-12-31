@@ -1,4 +1,4 @@
-"""Terminal UI: colours, one live status line, prompts, the Q hot key and text helpers."""
+"""Terminal UI: colours, one live status line, prompts and the Q hot key."""
 from __future__ import annotations
 
 import ctypes
@@ -16,49 +16,13 @@ STYLES = {'dim': '\x1b[90m', 'ok': '\x1b[32m', 'warn': '\x1b[33m', 'error': '\x1
 STOP_KEYS = {'q', 'й'}  # the same key on a Russian keyboard layout
 
 
-def clock(seconds: float) -> str:
-    """0:05, 12:30, 1:02:03."""
-    seconds = max(0, int(seconds + 0.5))
-    hours, rest = divmod(seconds, 3600)
-    minutes, secs = divmod(rest, 60)
-    return f'{hours}:{minutes:02d}:{secs:02d}' if hours else f'{minutes}:{secs:02d}'
-
-
-def long_clock(seconds: float) -> str:
-    days, rest = divmod(int(seconds), 86400)
-    return f'{days} сут {rest // 3600} ч' if days else clock(seconds)
-
-
-def seconds_text(seconds: int) -> str:
-    """5 с, 2 мин, 1 мин 5 с."""
-    minutes, rest = divmod(seconds, 60)
-    parts = [f'{minutes} мин'] if minutes else []
-    if rest or not minutes:
-        parts.append(f'{rest} с')
-    return ' '.join(parts)
-
-
-def plural(count: int, one: str, few: str, many: str) -> str:
-    """Russian plural form: 1 игра, 2 игры, 5 игр."""
-    if 11 <= count % 100 <= 14:
-        return many
-    return one if count % 10 == 1 else few if 2 <= count % 10 <= 4 else many
-
-
-def games_text(count: int) -> str:
-    return f'{count} {plural(count, "игра", "игры", "игр")}'
-
-
-def shorten(text: str, limit: int = 40) -> str:
-    text = ' '.join(str(text).split())
-    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
-
-
 def _enable_ansi() -> bool:
     kernel = ctypes.windll.kernel32
     handle = kernel.GetStdHandle(-11)
     mode = ctypes.c_uint32()
-    return bool(kernel.GetConsoleMode(handle, ctypes.byref(mode)) and kernel.SetConsoleMode(handle, mode.value | 0x0004))
+    if not kernel.GetConsoleMode(handle, ctypes.byref(mode)):
+        return False
+    return bool(kernel.SetConsoleMode(handle, mode.value | 0x0004))
 
 
 class Console:
@@ -68,7 +32,7 @@ class Console:
         self.tty = sys.stdout.isatty()
         self.color = self.tty and 'NO_COLOR' not in os.environ and _enable_ansi()
         self._status = ''
-        self._shown = 0
+        self._shown = 0  # width of the status line on the screen, 0 if there is none
 
     def paint(self, text: str, style: str | None) -> str:
         return f'{STYLES[style]}{text}{RESET}' if style and self.color else text
@@ -92,10 +56,15 @@ class Console:
     def field(self, label: str, value: object, style: str | None = None) -> None:
         self.line(f'  {self.paint(f"{label:<12}", "dim")}{self.paint(str(value), style)}')
 
+    def item(self, key: object, text: str, hint: str = '') -> None:
+        """One numbered line of a menu or a list."""
+        self.line(f'  {self.paint(str(key), "key")}  {text}{self.paint(hint, "dim") if hint else ""}')
+
     def status(self, text: str) -> None:
-        """Show what is happening right now; replaces the previous status line."""
-        self._status = text
-        self._draw()
+        """Show what is happening right now; the screen is touched only when the text changes."""
+        if text != self._status:
+            self._status = text
+            self._draw()
 
     def idle(self) -> None:
         self._status = ''
@@ -123,7 +92,7 @@ class Console:
     def _clear(self) -> None:
         if self._shown:
             self._write('\r' + ' ' * self._shown + '\r')
-        self._shown = 0
+            self._shown = 0
 
     @staticmethod
     def _write(text: str) -> None:

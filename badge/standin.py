@@ -7,10 +7,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from .storage import BASE
+from .files import PLAY_DIR, STUB_PATH
 
-PLAY_DIR = BASE / 'play'
-STUB_PATH = BASE / 'stub.exe'
 CREATE_NO_WINDOW = 0x08000000
 
 # C# 5 (csc of .NET 4.x). The window takes no focus, is absent from the taskbar and closes when the parent dies.
@@ -66,7 +64,7 @@ def find_csc() -> Path:
 
 
 def build_stub() -> None:
-    """Compile stub.exe; every stand-in is a copy of it."""
+    """Compile stub.exe (delete it to have it built again); every stand-in is a copy of it."""
     source = PLAY_DIR / 'stub.cs'
     source.write_text(STUB_SOURCE, encoding='ascii')
     try:
